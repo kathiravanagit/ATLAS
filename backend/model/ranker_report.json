@@ -13,5 +13,61 @@
   },
   "mean_rank": 1.68,
   "mrr": 0.807,
+  "baselines": {
+    "nearest_to_victim": {
+      "hit_rate": {
+        "top_1": 0.5781,
+        "top_3": 0.8531,
+        "top_5": 0.9534
+      },
+      "mrr": 0.7285,
+      "only_ranker_right": {
+        "top_1": 76,
+        "top_3": 39,
+        "top_5": 15
+      },
+      "only_baseline_right": {
+        "top_1": 27,
+        "top_3": 16,
+        "top_5": 13
+      }
+    },
+    "crime_density": {
+      "hit_rate": {
+        "top_1": 0.1795,
+        "top_3": 0.4965,
+        "top_5": 0.683
+      },
+      "mrr": 0.3944,
+      "only_ranker_right": {
+        "top_1": 227,
+        "top_3": 179,
+        "top_5": 120
+      },
+      "only_baseline_right": {
+        "top_1": 7,
+        "top_3": 3,
+        "top_5": 2
+      }
+    },
+    "past_cashouts": {
+      "hit_rate": {
+        "top_1": 0.1678,
+        "top_3": 0.4592,
+        "top_5": 0.6061
+      },
+      "mrr": 0.3733,
+      "only_ranker_right": {
+        "top_1": 240,
+        "top_3": 199,
+        "top_5": 157
+      },
+      "only_baseline_right": {
+        "top_1": 15,
+        "top_3": 7,
+        "top_5": 6
+      }
+    }
+  },
   "note": "A2.1 ranker (ATM-varying features) on holdout candidate lists. Synthetic retrieval, not real-world accuracy."
 }

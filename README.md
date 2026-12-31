@@ -85,7 +85,7 @@ ATLAS is an ML-assisted cybercrime investigation prototype. It ranks synthetic A
 ### Model status (synthetic)
 
 Retrained 2026-10-10 (`rf-xgb-synthetic-v6-20261010`) on group-holdout
-synthetic data (n=200000; acc 97.1, P90.8/R36.2/F1 51.7, ROC 0.6776,
+synthetic data (n=200000; recall 36.2, precision 90.8, F1 51.7, ROC 0.6776,
 PR-AUC 0.386). See `backend/model/validation_report.json`,
 `backend/model/metadata.json`, and the UI Model Card page.
 
@@ -112,6 +112,19 @@ The model is decision support — every high-risk case needs human review.
 **Scope of "100%":** with fully synthetic but end-to-end data, ATLAS implements 100% of the deliverable modules (ranking engine, heatmap, LEA console with alerts + evidence, notifications). It does not claim 100% operational national impact, which requires authorised real data and official channels.
 
 **Ranker (A2.1, serving):** candidate ordering uses a dedicated pointwise ranker (`backend/model/ranker.pkl`, 9 ATM-varying features; row-score fallback when the artifact is absent). Synthetic Hit@K on the holdout candidate lists (429 cases, `ranker_report.json`): Hit@1 69.23%, Hit@3 90.68%, Hit@5 95.80%, mean rank 1.68, MRR 0.807 — this is a synthetic retrieval signal, not classification accuracy and not real-world accuracy. The row ensemble keeps case risk/alerts and the F1 story; its own candidate Hit@K (~33.1% Hit@3) and the 14-city-slice Hit@K are separate, weaker, and not interchangeable with it.
+
+**Is the ranker better than "check the nearest ATM"?** Yes at the top of the list, barely further down. Same 429 holdout cases (`baselines` in `ranker_report.json`, reproduce with `python train_ranker.py validate`):
+
+| Method | Hit@1 | Hit@3 | Hit@5 |
+| --- | --- | --- | --- |
+| A2.1 ranker | 69.2% | 90.7% | 95.8% |
+| Nearest ATM to victim | 57.8% | 85.3% | 95.3% |
+| Highest crime density | 18.0% | 49.7% | 68.3% |
+| Most past cash-outs | 16.8% | 45.9% | 60.6% |
+
+The generator places victims near the ATM used, so distance carries most of the signal here. Whether it does in real cases is unknown. Row-classifier accuracy (97.1%) is not a headline either: only 4.2% of holdout rows are cash-outs, so always answering "no" scores 95.8%.
+
+**Victim location:** `POST /api/complaints` takes `victim_lat`/`victim_lng`, and the ranking measures from that point. It is encrypted at rest and never returned. A point over 60 km from every ATM in the district is refused. Beyond about 3 km from any ATM the ranker is outside its training range, so ATMs are ordered by distance and the response says so (`location_basis`). Cases filed without a location, including the seeded demo cases, use the synthetic anchor below.
 
 **Serving alignment (`docs/SERVING_ALIGNMENT.md`):** the ranker only reaches candidates inside the region it was trained on, so the synthetic complaint is anchored where training placed it — 0.4–1.6 km from a deterministic registry ATM, with the suspect 0.5–4.0 km from the victim — and ATM type, crime density and withdrawal frequency come from the registry rather than case-id hashes. Before that, a city-centre victim put every ATM in one city outside the ranker's ~3 km positive region, every candidate scored 0.0 and the risk surface collapsed to a single flat band. The row score itself was in band; it is the candidate ordering that needed the alignment.
 
@@ -268,7 +281,7 @@ python seed.py
 | Method | Endpoint | Description |
 | -------- | ---------- | ------------- |
 | GET | `/api/cases` | List cases (PII decrypted for authorized roles). Optional `crime_type` and `district` filters, both case-insensitive exact match |
-| POST | `/api/complaints` | File an NCRP-shaped complaint: creates the case, anchors synthetic cash-out records to `incident_at`, and returns its ranked prediction. `external_ref` is the replay key (`201` create, `200` replay, `409` mismatch, `422` unknown district) |
+| POST | `/api/complaints` | File an NCRP-shaped complaint: creates the case, anchors synthetic cash-out records to `incident_at`, and returns its ranked prediction. Optional `victim_lat`/`victim_lng` set where distances are measured from. `external_ref` is the replay key (`201` create, `200` replay, `409` mismatch, `422` unknown district) |
 | GET | `/api/alerts` | Active alerts |
 | POST | `/api/alerts` | Create alert |
 | GET | `/api/review/queue` | Pending review items |
@@ -319,7 +332,7 @@ sih-prototype/
 │   ├── blockchain.py        # PoW blockchain: mining, multi-node consensus
 │   ├── spatial.py           # PostGIS / haversine fallback
 │   ├── models_db.py         # SQLAlchemy models, including synthetic transaction_records
-│   ├── alembic/              # Frozen baseline + migrations (0000–0003)
+│   ├── alembic/              # Frozen baseline + migrations (0000–0010)
 │   ├── seed.py              # Database seeder
 │   ├── city_data.py         # 8 cities, 64 ATMs
 │   └── tests/               # pytest suite (run the command below for the current count)

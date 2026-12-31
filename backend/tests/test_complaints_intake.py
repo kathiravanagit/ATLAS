@@ -273,3 +273,96 @@ def test_intake_requires_a_token(client):
     resp = client.post("/api/complaints", json=complaint())
     assert resp.status_code in (401, 403)
     assert len(_stored_cases()) == 0
+
+
+# ── Reported victim location ─────────────────────────────────────────────────
+
+T_NAGAR = {"victim_lat": 13.0405, "victim_lng": 80.2342}
+VELACHERY = {"victim_lat": 12.9815, "victim_lng": 80.2180}
+
+
+def _nearest(prediction):
+    return min(prediction["ranked_locations"],
+               key=lambda r: r["prediction_features"]["distance_from_victim_km"])
+
+
+def test_reported_location_decides_the_ranking(client, intake_headers):
+    """The point the filer enters must move the result, whatever the case id is."""
+    first = client.post("/api/complaints", headers=intake_headers,
+                        json=complaint(external_ref="LOC-A", **T_NAGAR))
+    second = client.post("/api/complaints", headers=intake_headers,
+                         json=complaint(external_ref="LOC-B", **VELACHERY))
+    assert first.status_code == second.status_code == 201, first.text + second.text
+    a, b = first.json()["prediction"], second.json()["prediction"]
+    assert a["primary_location"]["atm_id"] != b["primary_location"]["atm_id"]
+    # Each point sits on or beside an ATM, which must lead its own ranking.
+    assert a["primary_location"]["atm_id"] == _nearest(a)["atm_id"]
+    assert b["primary_location"]["atm_id"] == _nearest(b)["atm_id"]
+    assert a["location_basis"]["source"] == "reported"
+    # Not returned: the coordinates are personal data.
+    assert "victim_location" not in first.text and "victim_lat" not in first.text
+
+
+def test_no_location_is_labelled_as_a_synthetic_anchor(client, intake_headers):
+    resp = client.post("/api/complaints", json=complaint(external_ref="LOC-NONE"), headers=intake_headers)
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["prediction"]["location_basis"]["source"] == "synthetic_anchor"
+
+
+@pytest.mark.parametrize("lat,lng", [
+    (13.27, 80.21),        # ~20 km from any Chennai ATM: every score is 0.0
+    (13.10544, 80.29461),  # ~9 km: small non-zero scores once put a farther ATM first
+])
+def test_location_outside_trained_range_ranks_by_distance_and_says_so(client, intake_headers, monkeypatch, lat, lng):
+    import main as main_module
+    real_order = main_module._apply_rank_order
+
+    def noisy_order(ranked):
+        """Farthest ATM first, as out-of-range ranker noise can do."""
+        real_order(ranked)
+        ranked.sort(key=lambda r: -r["prediction_features"]["distance_from_victim_km"])
+        return ranked
+
+    monkeypatch.setattr(main_module, "_apply_rank_order", noisy_order)
+    resp = client.post("/api/complaints", headers=intake_headers,
+                       json=complaint(external_ref="LOC-FAR", victim_lat=lat, victim_lng=lng))
+    assert resp.status_code == 201, resp.text
+    prediction = resp.json()["prediction"]
+    assert prediction["location_basis"]["within_trained_range"] is False
+    ranked = prediction["ranked_locations"]
+    distances = [r["prediction_features"]["distance_from_victim_km"] for r in ranked]
+    assert distances == sorted(distances)
+    assert [r["rank"] for r in ranked] == list(range(1, len(ranked) + 1))
+    assert prediction["primary_location"]["atm_id"] == ranked[0]["atm_id"]
+
+
+@pytest.mark.parametrize("point", [
+    {"victim_lat": 28.63, "victim_lng": 77.21},   # Delhi, filed under Chennai
+    {"victim_lat": 80.2342, "victim_lng": 13.0405},  # swapped
+    {"victim_lat": 13.04},                          # half a point
+    {"victim_lat": 130.0, "victim_lng": 80.2},      # not a latitude
+])
+def test_bad_location_is_refused_and_nothing_is_written(client, intake_headers, point):
+    before = len(_stored_cases())
+    resp = client.post("/api/complaints", json=complaint(external_ref="LOC-BAD", **point), headers=intake_headers)
+    assert resp.status_code == 422, resp.text
+    assert len(_stored_cases()) == before
+
+
+def test_replay_with_a_different_location_conflicts(client, intake_headers):
+    body = complaint(external_ref="LOC-REPLAY", **T_NAGAR)
+    assert client.post("/api/complaints", json=body, headers=intake_headers).status_code == 201
+    assert client.post("/api/complaints", json=body, headers=intake_headers).status_code == 200
+    moved = client.post("/api/complaints", json={**body, **VELACHERY}, headers=intake_headers)
+    assert moved.status_code == 409
+    assert moved.json()["detail"]["fields"] == ["victim_location"]
+
+
+def test_victim_location_is_encrypted_at_rest(client, intake_headers):
+    from sqlalchemy import text
+    resp = client.post("/api/complaints", json=complaint(external_ref="LOC-ENC", **T_NAGAR), headers=intake_headers)
+    case_id = resp.json()["case_id"]
+    with SessionLocal() as db:
+        raw = db.execute(text("SELECT victim_location FROM cases WHERE case_id = :c"), {"c": case_id}).scalar_one()
+        assert raw.startswith("enc:v1:")
+        assert db.query(Case).filter(Case.case_id == case_id).one().victim_location == "13.040500,80.234200"

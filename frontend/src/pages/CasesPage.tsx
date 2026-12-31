@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useDashboard } from '../context/DashboardContext';
 import CasesTable from '../components/CasesTable';
 import CaseDetail from '../components/CaseDetail';
+import ComplaintForm from '../components/ComplaintForm';
 import NlpComplaintTriage from '../components/NlpComplaintTriage';
 import DemoNotice from '../components/DemoNotice';
 import { ExternalLink } from 'lucide-react';
@@ -27,7 +28,12 @@ export default function CasesPage() {
           title="Complaint classification"
           description="Free-text complaints are classified by the backend model. The demo keeps the fixture categories untouched rather than guessing new ones."
         />
-      ) : <NlpComplaintTriage />}
+      ) : (
+        <>
+          <ComplaintForm onOpenCase={handleCaseSelect} />
+          <NlpComplaintTriage />
+        </>
+      )}
       <CasesTable cases={cases} onSelectCase={handleCaseSelect} onResolveCase={handleResolveCase} onCaseUpdated={loadData} />
       {predictionScope === 'case' && selectedCaseId && (
         <CaseDetail

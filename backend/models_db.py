@@ -57,6 +57,9 @@ class Case(Base):
     victim_name = Column(String, default="")
     contact = Column(String, default="")
     description = Column(Text, default="")
+    # Reported victim point as "lat,lng"; "" when the complaint carried none.
+    # Personal data, so it is one text field encrypted like victim_name.
+    victim_location = Column(Text, default="")
     assigned_to = Column(String, nullable=True, default=None)  # user.id of owning officer
     department = Column(String, default="")  # owning department; "" = shared pool
     # Jurisdiction a complaint is filed under. Drives the district filter and,

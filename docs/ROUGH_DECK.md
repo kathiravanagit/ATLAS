@@ -4,7 +4,7 @@ Rough deck text. Slide 2 is the disclosure we lead with. Do not re-order.
 
 ## 1. What ATLAS does
 
-- Complaint in → ranked cash-out locations out → intervention zones → signed alert → human decision.
+- Complaint in → ranked cash-out locations out (measured from the reported victim location) → intervention zones → signed alert → human decision.
 - Intake is `POST /api/complaints`: case created, synthetic records anchored to `incident_at` (`created_at = incident_at`, verified), locations ranked in one request.
 - Ranked locations + risk surface + zones grouping adjacent priority/watch cells into areas to check. Rank is relative order — not a probability, not calibrated.
 - Outbound alert is HMAC-signed over `timestamp.body`, retried, dead-lettered. No unsigned fallback. 8,000 complaints/day measured at ~3× headroom — SQLite, in-process, caveats disclosed.
@@ -25,6 +25,15 @@ What we will not do: show a predicted window or lead time. No lead-time UI, no a
 What would change the answer: a log pairing each complaint's filing time with the time of the first confirmed cash-out, on cases the model did not train on (see `docs/VALIDATION_PLAN.md` §2). Reproduce: `cd backend && python measure_lead_time.py`.
 
 The framework is built. The data requirement is named. That disclosure is the strongest thing in the repo.
+
+Second disclosure — is the ranking better than "nearest ATM"? Same 429 synthetic holdout cases:
+
+| Method | Hit@1 | Hit@3 | Hit@5 |
+|---|---|---|---|
+| Our ranker | **69.2%** | 90.7% | 95.8% |
+| Nearest ATM to victim | 57.8% | 85.3% | 95.3% |
+
+The model earns its place on the first ATM to check (+11 points). By the fifth it is a tie.
 
 ## 3. What it does not do
 

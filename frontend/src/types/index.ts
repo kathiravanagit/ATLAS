@@ -53,6 +53,8 @@ export interface Prediction {
   primary_location: PredictionLocation;
   ranked_locations: PredictionLocation[];
   observed_window?: ObservedWindow;
+  /** Whether distances start at a reported victim point or the fixture anchor. */
+  location_basis?: { source: 'reported' | 'synthetic_anchor'; nearest_atm_km: number; within_trained_range: boolean };
   risk_trend: number[];
   evidence: Record<string, EvidenceItem>;
   disclaimer?: string;

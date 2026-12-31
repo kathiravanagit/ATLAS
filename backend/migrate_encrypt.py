@@ -18,7 +18,7 @@ ENCRYPTION_KEY = os.getenv("ENCRYPTION_KEY", "")
 
 # Fields that contain PII / sensitive investigation data
 ENCRYPT_FIELDS = {
-    Case: ["victim_name", "contact", "description"],
+    Case: ["victim_name", "contact", "description", "victim_location"],
     Suspect: ["name"],
     Alert: ["message"],
     AuditLog: ["details"],

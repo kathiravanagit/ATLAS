@@ -161,7 +161,7 @@ def install_runtime_encryption():
             return unseal(value)
 
     fields = {
-        "Case": ("victim_name", "contact", "description"),
+        "Case": ("victim_name", "contact", "description", "victim_location"),
         "Suspect": ("name", "last_seen"),
         "Alert": ("message", "location"),
         "AuditLog": ("details",),

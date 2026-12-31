@@ -89,14 +89,12 @@ def main():
                                     class_weight="balanced", random_state=42,
                                     n_jobs=-1)
     ranker.fit(X, y)
-    import joblib
-    joblib.dump(ranker, RANKER_PATH)
     meta = {
         "model": "random-forest pointwise ranker (A2.1, serving-time candidate ordering)",
         "serving_role": "orders each case's candidate ATMs by ranker score when "
                         "ranker.pkl loads; falls back to row-score order when the "
                         "artifact is absent",
-        "features": RANK_FEATURES,
+        "features": RANKER_FEATURES,
         "n_rows": int(len(X)),
         "n_training_cases": int(n_cases),
         "params": {"n_estimators": 300, "min_samples_leaf": 5,
@@ -104,8 +102,54 @@ def main():
         "validation_scope": "synthetic holdout only",
         "real_world_validation": False,
     }
-    json.dump(meta, open(RANKER_META, "w"), indent=2)
+    # Write only once everything above has succeeded, so a failure cannot leave a
+    # new model beside the previous run's metadata.
+    import joblib
+    joblib.dump(ranker, RANKER_PATH)
+    with open(RANKER_META, "w") as handle:
+        json.dump(meta, handle, indent=2)
     print(f"saved {RANKER_PATH} + ranker_metadata.json")
+
+
+def _truth_ranks(scores, y, case_ids, order_seed=None):
+    """Rank of the true ATM in each case, best score first.
+
+    Candidate lists store the true ATM first, so a tie would favour it.
+    ``order_seed`` shuffles each list before sorting to remove that advantage.
+    """
+    rng = np.random.RandomState(order_seed) if order_seed is not None else None
+    ranks = []
+    for case_id in pd.unique(case_ids):
+        idx = np.flatnonzero(case_ids == case_id)
+        if rng is not None:
+            idx = rng.permutation(idx)
+        o = idx[np.argsort(-scores[idx], kind="stable")]
+        ranks.append(int(np.where(y[o] == 1)[0][0]) + 1)
+    return np.array(ranks)
+
+
+def baseline_block(X, y, case_ids, ranker_ranks):
+    """Rankings that need no model, scored on the same cases as the ranker.
+
+    A rank hit rate means little alone: victims are generated near the ATM used,
+    so "nearest ATM" is already strong. Discordant counts are cases only one of
+    the two methods gets right.
+    """
+    rules = {
+        "nearest_to_victim": -X["distance_from_victim_km"].to_numpy(),
+        "crime_density": X["historical_crime_density"].to_numpy(),
+        "past_cashouts": X["atm_cashout_history"].to_numpy(),
+    }
+    out = {}
+    for name, scores in rules.items():
+        r = _truth_ranks(scores, y, case_ids, order_seed=0)
+        out[name] = {
+            "hit_rate": {f"top_{k}": round(float((r <= k).mean()), 4) for k in (1, 3, 5)},
+            "mrr": round(float((1.0 / r).mean()), 4),
+            "only_ranker_right": {f"top_{k}": int(((ranker_ranks <= k) & (r > k)).sum()) for k in (1, 3, 5)},
+            "only_baseline_right": {f"top_{k}": int(((r <= k) & (ranker_ranks > k)).sum()) for k in (1, 3, 5)},
+        }
+    return out
 
 
 def validate():
@@ -129,16 +173,9 @@ def validate():
     ranker = joblib.load(RANKER_PATH)
     X, y, _, case_ids = build_ranker_rows(df, candidates, holdout)
     proba = ranker.predict_proba(X)[:, 1]
-    hits = {1: 0, 3: 0, 5: 0}
-    ranks = []
-    for case_id in pd.unique(case_ids):
-        idx = np.flatnonzero(case_ids == case_id)
-        o = idx[np.argsort(-proba[idx], kind="stable")]
-        rank = int(np.where(y[o] == 1)[0][0]) + 1
-        ranks.append(rank)
-        for k in hits:
-            if rank <= k:
-                hits[k] += 1
+    rank_array = _truth_ranks(proba, y, case_ids)
+    ranks = rank_array.tolist()
+    hits = {k: int((rank_array <= k).sum()) for k in (1, 3, 5)}
     n = len(ranks)
     report = {
         "status": "available_synthetic_only",
@@ -147,6 +184,7 @@ def validate():
         "hit_rate": {f"top_{k}": round(hits[k] / n, 4) for k in hits},
         "mean_rank": round(float(_s.mean(ranks)), 2),
         "mrr": round(float(_s.mean([1.0 / r for r in ranks])), 4),
+        "baselines": baseline_block(X, y, case_ids, rank_array),
         "note": "A2.1 ranker (ATM-varying features) on holdout candidate lists. "
                 "Synthetic retrieval, not real-world accuracy.",
     }
@@ -155,4 +193,8 @@ def validate():
 
 
 if __name__ == "__main__":
-    main()
+    # `python train_ranker.py validate` re-scores the shipped ranker only.
+    if sys.argv[1:] == ["validate"]:
+        validate()
+    else:
+        main()

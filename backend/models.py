@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from typing import Optional, List
 from datetime import datetime
 
@@ -22,6 +22,16 @@ class ComplaintCreate(BaseModel):
     description: str = Field(default="", max_length=4000)
     victim_name: str = Field(default="", max_length=120)
     contact: str = Field(default="", max_length=64)
+    # Where the victim was, as a geocoded point. Optional because an NCRP filing
+    # can lack one; when present it is what the ranker measures distance from.
+    victim_lat: Optional[float] = Field(default=None, ge=-90, le=90)
+    victim_lng: Optional[float] = Field(default=None, ge=-180, le=180)
+
+    @model_validator(mode="after")
+    def _location_is_a_pair(self):
+        if (self.victim_lat is None) != (self.victim_lng is None):
+            raise ValueError("victim_lat and victim_lng must be sent together")
+        return self
 
 
 # ─── Response Models ──────────────────────────────────────────────────────────

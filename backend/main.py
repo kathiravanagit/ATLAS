@@ -434,7 +434,12 @@ def _apply_rank_order(ranked):
         scores = ranker.predict_proba(X)[:, 1]
         for loc, s in zip(ranked, scores):
             loc["ranker_score"] = round(float(s), 4)
-        ranked.sort(key=lambda x: x["ranker_score"], reverse=True)
+        # ATMs outside the trained radius all score exactly 0.0; without a
+        # tie-break their order would just be registry order.
+        ranked.sort(key=lambda x: (
+            -x["ranker_score"],
+            x.get("prediction_features", {}).get("distance_from_victim_km", 0),
+        ))
     except Exception:
         ranked.sort(key=lambda x: x["risk_score"], reverse=True)
     for i, r in enumerate(ranked):
@@ -617,6 +622,27 @@ def _offset_point(lat: float, lng: float, bearing_deg: float, km: float) -> tupl
     return lat + dlat, lng + dlng
 
 
+# A reported point further than this from every ATM in the district's registry is
+# a data-entry error (swapped or foreign coordinates), not a remote victim.
+MAX_VICTIM_ATM_KM = 60.0
+# Largest victim-to-ATM distance among the ranker's training positives. Beyond it
+# the ranker's scores are noise and ATMs are ordered by distance alone.
+RANKER_TRAINED_KM = 3.07
+
+
+def _format_victim_location(lat, lng) -> str:
+    return "" if lat is None or lng is None else f"{lat:.6f},{lng:.6f}"
+
+
+def _reported_victim_point(case):
+    """(lat, lng) the complaint reported, or None when it carried no location."""
+    raw = (getattr(case, "victim_location", None) or "") if case else ""
+    if not raw:
+        return None
+    lat, lng = raw.split(",")
+    return float(lat), float(lng)
+
+
 def _circular_hour(hours) -> int:
     """Mean of clock hours on the 24-hour circle.
 
@@ -689,12 +715,14 @@ def _assert_same_complaint(case, complaint, district: str, incident_at) -> None:
         "category": (case.crime_type or "").strip().lower(),
         "amount": round(float(case.amount or 0), 2),
         "incident_at": _iso_utc(case.created_at),
+        "victim_location": case.victim_location or "",
     }
     incoming = {
         "district": district.strip().lower(),
         "category": _canonical_category(complaint.category).lower(),
         "amount": round(float(complaint.amount), 2),
         "incident_at": _iso_utc(incident_at),
+        "victim_location": _format_victim_location(complaint.victim_lat, complaint.victim_lng),
     }
     if stored != incoming:
         raise HTTPException(status_code=409, detail={
@@ -755,25 +783,35 @@ def get_predictions_for_case(case_id: str, db: Session) -> dict:
     model_meta = get_metadata()
     model_accuracy = model_meta.get("accuracy") if model_meta else None
 
-    # Complaint geometry. The generator placed every victim near the registry
+    # Complaint geometry. A reported victim point is used as filed. Only cases
+    # without one (seeded fixtures, filings with no location) fall back to the
+    # synthetic anchor described here. The generator placed every victim near the registry
     # ATM its transaction used (fraud victim-ATM distance p05 0.39 km, p50
     # 1.43 km). A city-centre victim instead put whole cities outside the
     # ranker's training region: Hyderabad scored all eight ATMs exactly 0.0 and
     # the surface fell flat. Anchor the synthetic victim to one deterministic
     # registry ATM at 0.4-1.6 km (roughly p05-p60 of the trained distance), so
-    # the anchor stays inside the region the ranker learned. Real intake would
-    # carry a geocoded victim point; this fixture has none.
-    anchor = city_atms[stable_int(f"{case_id}:anchor") % len(city_atms)]
-    victim_lat, victim_lng = _offset_point(
-        anchor.latitude, anchor.longitude,
-        stable_int(f"{case_id}:victim-bearing") % 360,
-        0.4 + (stable_int(f"{case_id}:victim-km") % 13) / 10.0,
-    )
-    suspect_lat, suspect_lng = _offset_point(
-        victim_lat, victim_lng,
-        stable_int(f"{case_id}:suspect-bearing") % 360,
-        0.5 + (stable_int(f"{case_id}:suspect-km") % 36) / 10.0,
-    )
+    # the anchor stays inside the region the ranker learned.
+    reported_point = _reported_victim_point(case)
+    if reported_point:
+        victim_lat, victim_lng = reported_point
+        # No suspect position is known at filing. Using the victim's own point
+        # adds no information; a hashed offset would steer a real ranking.
+        suspect_lat, suspect_lng = reported_point
+    else:
+        anchor = city_atms[stable_int(f"{case_id}:anchor") % len(city_atms)]
+        victim_lat, victim_lng = _offset_point(
+            anchor.latitude, anchor.longitude,
+            stable_int(f"{case_id}:victim-bearing") % 360,
+            0.4 + (stable_int(f"{case_id}:victim-km") % 13) / 10.0,
+        )
+        suspect_lat, suspect_lng = _offset_point(
+            victim_lat, victim_lng,
+            stable_int(f"{case_id}:suspect-bearing") % 360,
+            0.5 + (stable_int(f"{case_id}:suspect-km") % 36) / 10.0,
+        )
+    # float(): haversine returns a NumPy scalar, which JSON cannot serialise.
+    nearest_atm_km = float(min(haversine(victim_lat, victim_lng, a.latitude, a.longitude) for a in city_atms))
     amount = case.amount if case and case.amount else record_total
     num_mules = case.linked_accounts if case and case.linked_accounts else record_accounts
     observed = _observed_window(synthetic_records)
@@ -894,6 +932,12 @@ def get_predictions_for_case(case_id: str, db: Session) -> dict:
         })
 
     _apply_rank_order(ranked)
+    if nearest_atm_km > RANKER_TRAINED_KM:
+        # No ATM is within the distance the ranker learned from, so what it
+        # returns is near-zero noise that can put a farther ATM first.
+        ranked.sort(key=lambda x: x["prediction_features"]["distance_from_victim_km"])
+        for position, loc in enumerate(ranked, start=1):
+            loc["rank"] = position
     _apply_rank_areas(ranked)
 
     primary = ranked[0]
@@ -954,6 +998,13 @@ def get_predictions_for_case(case_id: str, db: Session) -> dict:
         "ranked_locations": ranked,
         # Descriptive span of this case's stored cash-out records, not a forecast.
         "observed_window": observed,
+        # Says whether the ranking used a reported point or the fixture anchor.
+        # The coordinates themselves are personal data and are not returned.
+        "location_basis": {
+            "source": "reported" if reported_point else "synthetic_anchor",
+            "nearest_atm_km": round(nearest_atm_km, 1),
+            "within_trained_range": nearest_atm_km <= RANKER_TRAINED_KM,
+        },
         "risk_surface": risk_surface,
         "intervention_zones": build_zones(risk_surface),
         "risk_trend": [10, 18, 27, 44, 67, primary["risk_score"]],
@@ -1611,8 +1662,18 @@ def create_complaint(request: Request, complaint: ComplaintCreate,
 
     # Fail before writing anything: a complaint stored without an ATM registry or
     # a loadable model would sit there unable to ever produce a ranking.
-    if not _city_atm_rows(db, city_id):
+    registry_rows = _city_atm_rows(db, city_id)
+    if not registry_rows:
         raise HTTPException(status_code=503, detail="Prediction service unavailable: no ATM reference data")
+    if complaint.victim_lat is not None:
+        nearest = min(haversine(complaint.victim_lat, complaint.victim_lng, a.latitude, a.longitude)
+                      for a in registry_rows)
+        if nearest > MAX_VICTIM_ATM_KM:
+            raise HTTPException(status_code=422, detail={
+                "message": f"Victim location is {nearest:.0f} km from the nearest {district} ATM; "
+                           "check the coordinates or the district",
+                "max_km": MAX_VICTIM_ATM_KM,
+            })
     _current_model_fingerprint()
 
     case_id = _next_case_id(db, incident_at.year)
@@ -1629,6 +1690,7 @@ def create_complaint(request: Request, complaint: ComplaintCreate,
         status="active",
         victim_name=complaint.victim_name.strip(),
         contact=complaint.contact.strip(),
+        victim_location=_format_victim_location(complaint.victim_lat, complaint.victim_lng),
         description=complaint.description.strip() or f"{category} complaint filed under {district}",
         district=district,
         department=user.get("department") or "",
@@ -2366,6 +2428,7 @@ def _ranker_card_block() -> dict:
         return {
             "status": report.get("status"),
             "hit_rate": report.get("hit_rate"),
+            "baselines": report.get("baselines"),
             "mean_rank": report.get("mean_rank"),
             "mrr": report.get("mrr"),
             "n_holdout_cases": report.get("n_holdout_cases"),
